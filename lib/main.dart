@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' hide Playlist;
 import 'package:just_audio_background/just_audio_background.dart';
@@ -49,11 +50,20 @@ class _MusicAppState extends State<MusicApp> {
 
   @override
   Widget build(BuildContext context) {
+    final isLight = _activeTheme.brightness == Brightness.light;
+    final base = isLight ? ThemeData.light() : ThemeData.dark();
     return MaterialApp(
       title: 'Rhythmic Prototype',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark().copyWith(
+      theme: base.copyWith(
         scaffoldBackgroundColor: _activeTheme.background,
+        colorScheme: isLight
+            ? base.colorScheme.copyWith(primary: _activeTheme.primaryAccent)
+            : base.colorScheme,
+        appBarTheme: AppBarTheme(
+          foregroundColor: _activeTheme.textPrimary,
+          systemOverlayStyle: isLight ? SystemUiOverlayStyle.dark : SystemUiOverlayStyle.light,
+        ),
       ),
       home: MainDashboard(
         activeTheme: _activeTheme,
@@ -122,6 +132,8 @@ class _MainDashboardState extends State<MainDashboard> {
   final ValueNotifier<double> _volumeNotifier = ValueNotifier(1.0);
 
   bool get _isShuffling => _shuffleNotifier.value;
+
+  bool get _isLight => widget.activeTheme.brightness == Brightness.light;
 
   void _syncNav() {
     _hasPlaylistNotifier.value = _activePlaylist != null;
@@ -758,7 +770,7 @@ class _MainDashboardState extends State<MainDashboard> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         tileColor: highlighted
             ? widget.activeTheme.primaryAccent.withValues(alpha: 0.12)
-            : Colors.white.withValues(alpha: 0.025),
+            : (_isLight ? Colors.black.withValues(alpha: 0.035) : Colors.white.withValues(alpha: 0.025)),
         leading: leading,
         title: title,
         subtitle: subtitle,
@@ -1117,7 +1129,7 @@ class _MainDashboardState extends State<MainDashboard> {
               color: widget.activeTheme.surface,
               borderRadius: BorderRadius.circular(31),
               boxShadow: [
-                BoxShadow(color: Colors.black.withValues(alpha: 0.35), blurRadius: 16, offset: const Offset(0, 6)),
+                BoxShadow(color: Colors.black.withValues(alpha: _isLight ? 0.12 : 0.35), blurRadius: 16, offset: const Offset(0, 6)),
               ],
             ),
             child: Row(
@@ -1195,24 +1207,13 @@ class _MainDashboardState extends State<MainDashboard> {
                       collapsedIconColor: widget.activeTheme.primaryAccent,
                       childrenPadding: const EdgeInsets.only(left: 16.0),
                       children: [
-                        ListTile(
-                          leading: const Icon(Icons.lens, color: Colors.deepPurpleAccent, size: 18),
-                          title: const Text('Deep Purple'),
-                          selected: widget.activeTheme == AppColors.deepPurple,
-                          onTap: () => widget.onThemeChanged(AppColors.deepPurple),
-                        ),
-                        ListTile(
-                          leading: const Icon(Icons.lens, color: Colors.cyanAccent, size: 18),
-                          title: const Text('Cyber Blue'),
-                          selected: widget.activeTheme == AppColors.cyberBlue,
-                          onTap: () => widget.onThemeChanged(AppColors.cyberBlue),
-                        ),
-                        ListTile(
-                          leading: const Icon(Icons.lens, color: Colors.greenAccent, size: 18),
-                          title: const Text('Forest Mint'),
-                          selected: widget.activeTheme == AppColors.forestMint,
-                          onTap: () => widget.onThemeChanged(AppColors.forestMint),
-                        ),
+                        for (final t in AppColors.all)
+                          ListTile(
+                            leading: Icon(Icons.lens, color: t.primaryAccent, size: 18),
+                            title: Text(t.name),
+                            selected: widget.activeTheme == t,
+                            onTap: () => widget.onThemeChanged(t),
+                          ),
                       ],
                     ),
                   ),
