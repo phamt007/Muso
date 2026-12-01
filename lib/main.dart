@@ -107,6 +107,7 @@ class _MainDashboardState extends State<MainDashboard> {
   String? _preloadedNextUrl;
   DateTime? _lastPrevTap;
   final List<Track> _history = [];
+  final List<Track> _recentlyPlayed = [];
 
   Track? _currentTrack;
   Playlist? _activePlaylist;
@@ -177,6 +178,7 @@ class _MainDashboardState extends State<MainDashboard> {
         _currentTrack = next;
         if (_queue.isNotEmpty && _queue.first.id == next.id) {
           _queue.removeAt(0);
+          _logRecent(next);
         } else if (_activePlaylist != null) {
           _playlistAnchor = next;
         }
@@ -296,6 +298,12 @@ class _MainDashboardState extends State<MainDashboard> {
     _invalidateAppended();
   }
 
+  void _logRecent(Track track) {
+    _recentlyPlayed.removeWhere((t) => t.id == track.id);
+    _recentlyPlayed.insert(0, track);
+    if (_recentlyPlayed.length > 50) _recentlyPlayed.removeLast();
+  }
+
   void _pushHistory() {
     final current = _currentTrack;
     if (!_isShuffling || current == null) return;
@@ -378,6 +386,7 @@ class _MainDashboardState extends State<MainDashboard> {
       bool isNavigation = false}) async {
     final myId = ++_playRequestId;
     if (!isNavigation) _history.clear();
+    if (isFromQueue || (playlist == null && !isNavigation)) _logRecent(track);
     _shuffleNext = null;
     _appendedNext = null;
 
@@ -980,46 +989,85 @@ class _MainDashboardState extends State<MainDashboard> {
     );
   }
 
+  Widget _historyHeader() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 16, 12, 0),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              'HISTORY',
+              style: TextStyle(color: widget.activeTheme.textSecondary, fontSize: 12, letterSpacing: 1),
+            ),
+          ),
+          if (_recentlyPlayed.isNotEmpty)
+            TextButton(
+              onPressed: () => setState(_recentlyPlayed.clear),
+              child: Text('Clear', style: TextStyle(color: widget.activeTheme.primaryAccent)),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildQueueTab() {
     final current = _currentTrack;
-    return ListView(
-      children: [
-        _sectionLabel('Now playing'),
-        if (current == null)
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-            child: Text('Nothing playing.', style: TextStyle(color: Colors.grey)),
-          )
-        else
-          _trackTile(current, highlighted: true, onTap: _openFullPlayerScreen),
-        _sectionLabel('Up next'),
-        if (_queue.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-            child: Text(
-              'The queue is empty.\nUse the ⋮ menu on any track and choose Add to Queue.',
-              style: TextStyle(color: Colors.grey),
-            ),
-          )
-        else
-          for (var i = 0; i < _queue.length; i++)
-            _trackTile(
-              _queue[i],
-              trailing: IconButton(
-                icon: Icon(Icons.close, color: widget.activeTheme.primaryAccent),
-                onPressed: () {
-                  setState(() => _queue.removeAt(i));
-                  _invalidateAppended();
-                  _syncNav();
+    final items = <Widget Function()>[
+      () => _sectionLabel('Now playing'),
+      if (current == null)
+        () => const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              child: Text('Nothing playing.', style: TextStyle(color: Colors.grey)),
+            )
+      else
+        () => _trackTile(current, highlighted: true, onTap: _openFullPlayerScreen),
+      () => _sectionLabel('Up next'),
+      if (_queue.isEmpty)
+        () => const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              child: Text(
+                'The queue is empty.\nUse the ⋮ menu on any track and choose Add to Queue.',
+                style: TextStyle(color: Colors.grey),
+              ),
+            )
+      else
+        for (var i = 0; i < _queue.length; i++)
+          () => _trackTile(
+                _queue[i],
+                trailing: IconButton(
+                  icon: Icon(Icons.close, color: widget.activeTheme.primaryAccent),
+                  onPressed: () {
+                    setState(() => _queue.removeAt(i));
+                    _invalidateAppended();
+                    _syncNav();
+                  },
+                ),
+                onTap: () {
+                  final t = _queue[i];
+                  setState(() => _queue.removeRange(0, i + 1));
+                  _playTrack(t, showScreen: false, isFromQueue: true);
                 },
               ),
-              onTap: () {
-                final t = _queue[i];
-                setState(() => _queue.removeRange(0, i + 1));
-                _playTrack(t, showScreen: false, isFromQueue: true);
-              },
-            ),
-      ],
+      () => _historyHeader(),
+      if (_recentlyPlayed.isEmpty)
+        () => const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              child: Text('Nothing played yet this session.', style: TextStyle(color: Colors.grey)),
+            )
+      else
+        for (final t in _recentlyPlayed)
+          () => _trackTile(
+                t,
+                trailing: IconButton(
+                  icon: Icon(Icons.more_vert, color: widget.activeTheme.primaryAccent),
+                  onPressed: () => _showTrackMenu(t),
+                ),
+                onTap: () => _playTrack(t, showScreen: false, isFromQueue: true),
+              ),
+    ];
+    return ListView.builder(
+      itemCount: items.length,
+      itemBuilder: (context, i) => items[i](),
     );
   }
 
