@@ -1135,9 +1135,9 @@ class _MainDashboardState extends State<MainDashboard> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceAround,
               children: [
-                item(Icons.library_music, 'Playlists', 0),
-                item(Icons.search, 'Search', 1),
                 item(Icons.queue_music, 'Queue', 2),
+                item(Icons.search, 'Search', 1),
+                item(Icons.library_music, 'Playlists', 0),
               ],
             ),
           ),
