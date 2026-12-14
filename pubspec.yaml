@@ -1,7 +1,7 @@
 name: Rhythmic
 description: "Music Player Application"
 publish_to: 'none'
-version: 1.0.13
+version: 1.0.14
 
 environment:
   sdk: ^3.10.8
@@ -10,7 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   flutter_dotenv: ^5.1.0
-  youtube_explode_dart: ^2.2.2  
+  youtube_explode_dart: ^3.1.0  
   just_audio: ^0.9.36    
   just_audio_windows: ^0.2.1       
   audio_session: ^0.1.16        

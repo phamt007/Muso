@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +10,10 @@ import 'package:just_audio_background/just_audio_background.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:file_picker/file_picker.dart';
 import 'storage_service.dart';
 import 'dart:async';
 
@@ -113,6 +119,8 @@ class _MainDashboardState extends State<MainDashboard> {
   bool _isEditingOrder = false;
   final List<Track> _selectedForReorder = [];
 
+  Directory? _cacheDir;
+  bool _cacheWhilePlaying = false;
   Track? _preloadedNextTrack;
   String? _preloadedNextUrl;
   DateTime? _lastPrevTap;
@@ -144,6 +152,7 @@ class _MainDashboardState extends State<MainDashboard> {
   void initState() {
     super.initState();
     _initAudioSession();
+    _initCache();
 
     PackageInfo.fromPlatform().then((info) {
       if (mounted) setState(() => _version = '${info.version} (${info.buildNumber})');
@@ -199,6 +208,7 @@ class _MainDashboardState extends State<MainDashboard> {
       _syncNav();
 
       _concat?.removeRange(0, index);
+      _cleanCache();
     });
   }
 
@@ -255,20 +265,71 @@ class _MainDashboardState extends State<MainDashboard> {
         .toString();
   }
 
+  Future<void> _initCache() async {
+    final prefs = await SharedPreferences.getInstance();
+    final dir = Directory('${(await getTemporaryDirectory()).path}/muso_cache');
+    try {
+      if (await dir.exists()) await dir.delete(recursive: true);
+      await dir.create(recursive: true);
+      _cacheDir = dir;
+    } catch (e) {
+      debugPrint('Cache init failed: $e');
+    }
+    if (mounted) {
+      setState(() => _cacheWhilePlaying = prefs.getBool('cache_while_playing') ?? false);
+    }
+  }
+
+  Future<void> _setCacheEnabled(bool value) async {
+    setState(() => _cacheWhilePlaying = value);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('cache_while_playing', value);
+    if (!value) _cleanCache(keepAll: false);
+  }
+
+  Future<void> _cleanCache({bool keepAll = true}) async {
+    final dir = _cacheDir;
+    if (dir == null) return;
+    final keep = <String>[
+      if (keepAll) ...[
+        if (_currentTrack != null) _currentTrack!.id,
+        if (_appendedNext != null) _appendedNext!.id,
+      ],
+    ];
+    try {
+      await for (final entity in dir.list()) {
+        final name = entity.uri.pathSegments.last;
+        if (keep.any(name.startsWith)) continue;
+        try {
+          await entity.delete();
+        } catch (_) {}
+      }
+    } catch (e) {
+      debugPrint('Cache clean failed: $e');
+    }
+  }
+
   AudioSource _buildSource(Track track, String url) {
-    return AudioSource.uri(
-      Uri.parse(url),
-      headers: {
-        'User-Agent':
-            'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1',
-      },
-      tag: MediaItem(
-        id: track.id,
-        title: track.title,
-        artist: track.channelTitle,
-        artUri: track.thumbnailUrl.isNotEmpty ? Uri.parse(track.thumbnailUrl) : null,
-      ),
+    final headers = {
+      'User-Agent':
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1',
+    };
+    final tag = MediaItem(
+      id: track.id,
+      title: track.title,
+      artist: track.channelTitle,
+      artUri: track.thumbnailUrl.isNotEmpty ? Uri.parse(track.thumbnailUrl) : null,
     );
+    final dir = _cacheDir;
+    if (_cacheWhilePlaying && dir != null) {
+      return LockCachingAudioSource(
+        Uri.parse(url),
+        headers: headers,
+        cacheFile: File('${dir.path}/${track.id}.mp4'),
+        tag: tag,
+      );
+    }
+    return AudioSource.uri(Uri.parse(url), headers: headers, tag: tag);
   }
 
   Track? _computeNextTrack() {
@@ -433,6 +494,7 @@ class _MainDashboardState extends State<MainDashboard> {
 
       _audioPlayer.play();
       _consecutiveFailures = 0;
+      _cleanCache();
       if (showScreen) _openFullPlayerScreen();
     } catch (e) {
       debugPrint('Play failed for "${track.title}": $e');
@@ -597,6 +659,54 @@ class _MainDashboardState extends State<MainDashboard> {
         );
       },
     );
+  }
+
+  Future<void> _exportPlaylists() async {
+    if (_myPlaylists.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No playlists to export')));
+      return;
+    }
+    final dir = await getTemporaryDirectory();
+    final file = File('${dir.path}/muso_playlists.json');
+    await file.writeAsString(_storage.encode(_myPlaylists));
+    await SharePlus.instance.share(ShareParams(files: [XFile(file.path)]));
+  }
+
+  Future<void> _importPlaylists() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['json'],
+      withData: true,
+    );
+    final bytes = result?.files.single.bytes;
+    if (bytes == null || !mounted) return;
+    try {
+      final imported = _storage.decode(utf8.decode(bytes));
+      var addedTracks = 0;
+      setState(() {
+        for (final p in imported) {
+          final i = _myPlaylists.indexWhere((e) => e.name == p.name);
+          if (i == -1) {
+            _myPlaylists.add(p);
+            addedTracks += p.tracks.length;
+          } else {
+            final existing = _myPlaylists[i];
+            for (final t in p.tracks) {
+              if (!existing.tracks.any((e) => e.id == t.id)) {
+                existing.tracks.add(t);
+                addedTracks++;
+              }
+            }
+          }
+        }
+      });
+      _storage.savePlaylists(_myPlaylists);
+      _invalidateAppended();
+      _syncNav();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Imported $addedTracks tracks')));
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not read that file')));
+    }
   }
 
   void _showCreatePlaylistDialog(BuildContext context, {Track? trackToAdd}) {
@@ -1218,6 +1328,38 @@ class _MainDashboardState extends State<MainDashboard> {
                     ),
                   ),
                 ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 4.0),
+              child: Column(
+                children: [
+                  SwitchListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                    secondary: Icon(Icons.download_for_offline, color: widget.activeTheme.primaryAccent),
+                    title: const Text('Cache while playing'),
+                    subtitle: Text('Temporary, deleted after each track', style: TextStyle(color: widget.activeTheme.textSecondary, fontSize: 12)),
+                    value: _cacheWhilePlaying,
+                    activeTrackColor: widget.activeTheme.primaryAccent,
+                    onChanged: _setCacheEnabled,
+                  ),
+                  ListTile(
+                    leading: Icon(Icons.upload_file, color: widget.activeTheme.primaryAccent),
+                    title: const Text('Export playlists'),
+                    onTap: () {
+                      Navigator.pop(context);
+                      _exportPlaylists();
+                    },
+                  ),
+                  ListTile(
+                    leading: Icon(Icons.download, color: widget.activeTheme.primaryAccent),
+                    title: const Text('Import playlists'),
+                    onTap: () {
+                      Navigator.pop(context);
+                      _importPlaylists();
+                    },
+                  ),
+                ],
               ),
             ),
             const Spacer(),
