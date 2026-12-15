@@ -673,16 +673,15 @@ class _MainDashboardState extends State<MainDashboard> {
   }
 
   Future<void> _importPlaylists() async {
-    final result = await FilePicker.platform.pickFiles(
+    final picked = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: ['json'],
-      withData: true,
     );
-    final bytes = result?.files.single.bytes;
-    if (bytes == null || !mounted) return;
+    if (picked == null || !mounted) return;
     try {
+      final bytes = await picked.readAsBytes();
       final imported = _storage.decode(utf8.decode(bytes));
-      var addedTracks = 0;
+      int addedTracks = 0;
       setState(() {
         for (final p in imported) {
           final i = _myPlaylists.indexWhere((e) => e.name == p.name);
