@@ -255,11 +255,21 @@ class _MainDashboardState extends State<MainDashboard> {
 
   Future<String> _resolveUrl(Track track) async {
     final manifest = await _ytExplode.videos.streamsClient
-        .getManifest(track.id)
+        .getManifest(
+          track.id,
+          ytClients: [YoutubeApiClient.ios, YoutubeApiClient.androidVr],
+        )
         .timeout(const Duration(seconds: 15));
-    final streams = manifest.muxed.where((s) => s.container.name == 'mp4');
-    if (streams.isEmpty) throw Exception('No compatible stream');
-    return streams
+    final muxed = manifest.muxed.where((s) => s.container.name == 'mp4');
+    if (muxed.isNotEmpty) {
+      return muxed
+          .reduce((a, b) => a.bitrate.bitsPerSecond <= b.bitrate.bitsPerSecond ? a : b)
+          .url
+          .toString();
+    }
+    final audio = manifest.audioOnly.where((s) => s.container.name == 'mp4');
+    if (audio.isEmpty) throw Exception('No compatible stream');
+    return audio
         .reduce((a, b) => a.bitrate.bitsPerSecond <= b.bitrate.bitsPerSecond ? a : b)
         .url
         .toString();
@@ -515,10 +525,10 @@ class _MainDashboardState extends State<MainDashboard> {
       }
 
       if (!showScreen && ++_consecutiveFailures <= 3) {
-        _showDebugNotification('Skipping "${track.title}"');
+        _showDebugNotification('Skipping: $e');
         _playNextTrack();
       } else {
-        _showDebugNotification('Could not play "${track.title}"');
+        _showDebugNotification('Could not play: $e');
       }
     }
   }
