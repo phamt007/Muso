@@ -253,13 +253,7 @@ class _MainDashboardState extends State<MainDashboard> {
     );
   }
 
-  Future<String> _resolveUrl(Track track) async {
-    final manifest = await _ytExplode.videos.streamsClient
-        .getManifest(
-          track.id,
-          ytClients: [YoutubeApiClient.ios, YoutubeApiClient.androidVr],
-        )
-        .timeout(const Duration(seconds: 15));
+  String? _pickStream(StreamManifest manifest) {
     final muxed = manifest.muxed.where((s) => s.container.name == 'mp4');
     if (muxed.isNotEmpty) {
       return muxed
@@ -268,11 +262,33 @@ class _MainDashboardState extends State<MainDashboard> {
           .toString();
     }
     final audio = manifest.audioOnly.where((s) => s.container.name == 'mp4');
-    if (audio.isEmpty) throw Exception('No compatible stream');
+    if (audio.isEmpty) return null;
     return audio
         .reduce((a, b) => a.bitrate.bitsPerSecond <= b.bitrate.bitsPerSecond ? a : b)
         .url
         .toString();
+  }
+
+  Future<String> _resolveUrl(Track track) async {
+    final attempts = <List<YoutubeApiClient>>[
+      [YoutubeApiClient.ios, YoutubeApiClient.androidVr],
+      [YoutubeApiClient.tv],
+      [YoutubeApiClient.safari],
+    ];
+    Object? lastError;
+    for (final clients in attempts) {
+      try {
+        final manifest = await _ytExplode.videos.streamsClient
+            .getManifest(track.id, ytClients: clients)
+            .timeout(const Duration(seconds: 8));
+        final url = _pickStream(manifest);
+        if (url != null) return url;
+      } catch (e) {
+        debugPrint('Extract failed with $clients: $e');
+        lastError = e;
+      }
+    }
+    throw lastError ?? Exception('No compatible stream');
   }
 
   Future<void> _initCache() async {
