@@ -121,6 +121,11 @@ class _MainDashboardState extends State<MainDashboard> {
 
   Directory? _cacheDir;
   bool _cacheWhilePlaying = false;
+  bool _serverEnabled = false;
+  String _serverUrl = '';
+  String _serverKey = '';
+  DateTime? _serverCheckedAt;
+  bool _serverOk = false;
   Track? _preloadedNextTrack;
   String? _preloadedNextUrl;
   DateTime? _lastPrevTap;
@@ -246,7 +251,7 @@ class _MainDashboardState extends State<MainDashboard> {
           ],
         ),
         backgroundColor: Colors.orange.shade800,
-        duration: const Duration(seconds: 2),
+        duration: const Duration(seconds: 8),
         behavior: SnackBarBehavior.floating,
         margin: const EdgeInsets.only(bottom: 80, left: 16, right: 16),
       ),
@@ -270,25 +275,32 @@ class _MainDashboardState extends State<MainDashboard> {
   }
 
   Future<String> _resolveUrl(Track track) async {
+    if (await _serverHealthy()) {
+      return '$_serverUrl/audio/${track.id}?key=${Uri.encodeQueryComponent(_serverKey)}';
+    }
     final attempts = <List<YoutubeApiClient>>[
       [YoutubeApiClient.ios, YoutubeApiClient.androidVr],
       [YoutubeApiClient.tv],
       [YoutubeApiClient.safari],
     ];
-    Object? lastError;
-    for (final clients in attempts) {
+    final labels = ['ios', 'tv', 'safari'];
+    final errors = <String>[];
+    for (var i = 0; i < attempts.length; i++) {
       try {
         final manifest = await _ytExplode.videos.streamsClient
-            .getManifest(track.id, ytClients: clients)
+            .getManifest(track.id, ytClients: attempts[i])
             .timeout(const Duration(seconds: 8));
         final url = _pickStream(manifest);
         if (url != null) return url;
+        errors.add('${labels[i]}: no stream');
       } catch (e) {
-        debugPrint('Extract failed with $clients: $e');
-        lastError = e;
+        debugPrint('Extract failed with ${labels[i]}: $e');
+        final text = e.toString();
+        final reason = RegExp(r'Reason: (.*)').firstMatch(text)?.group(1);
+        errors.add('${labels[i]}: ${reason ?? text.split('\n').first}');
       }
     }
-    throw lastError ?? Exception('No compatible stream');
+    throw Exception(errors.join(' | '));
   }
 
   Future<void> _initCache() async {
@@ -302,8 +314,107 @@ class _MainDashboardState extends State<MainDashboard> {
       debugPrint('Cache init failed: $e');
     }
     if (mounted) {
-      setState(() => _cacheWhilePlaying = prefs.getBool('cache_while_playing') ?? false);
+      setState(() {
+        _cacheWhilePlaying = prefs.getBool('cache_while_playing') ?? false;
+        _serverEnabled = prefs.getBool('server_enabled') ?? false;
+        _serverUrl = prefs.getString('server_url') ?? '';
+        _serverKey = prefs.getString('server_key') ?? '';
+      });
     }
+  }
+
+  Future<void> _saveServerSettings(bool enabled, String url, String key) async {
+    var clean = url.trim();
+    while (clean.endsWith('/')) {
+      clean = clean.substring(0, clean.length - 1);
+    }
+    setState(() {
+      _serverEnabled = enabled;
+      _serverUrl = clean;
+      _serverKey = key.trim();
+      _serverCheckedAt = null;
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('server_enabled', enabled);
+    await prefs.setString('server_url', clean);
+    await prefs.setString('server_key', key.trim());
+  }
+
+  Future<bool> _serverHealthy() async {
+    if (!_serverEnabled || _serverUrl.isEmpty) return false;
+    final at = _serverCheckedAt;
+    if (at != null && DateTime.now().difference(at) < const Duration(seconds: 30)) {
+      return _serverOk;
+    }
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+    try {
+      final req = await client.getUrl(Uri.parse('$_serverUrl/health')).timeout(const Duration(seconds: 2));
+      final res = await req.close().timeout(const Duration(seconds: 2));
+      _serverOk = res.statusCode == 200;
+      await res.drain<void>();
+    } catch (_) {
+      _serverOk = false;
+    } finally {
+      client.close(force: true);
+    }
+    _serverCheckedAt = DateTime.now();
+    return _serverOk;
+  }
+
+  void _showServerDialog() {
+    final urlController = TextEditingController(text: _serverUrl);
+    final keyController = TextEditingController(text: _serverKey);
+    var enabled = _serverEnabled;
+    showDialog(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setLocal) {
+            return AlertDialog(
+              backgroundColor: widget.activeTheme.surface,
+              title: const Text('Home server'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Use home server'),
+                    value: enabled,
+                    activeTrackColor: widget.activeTheme.primaryAccent,
+                    onChanged: (v) => setLocal(() => enabled = v),
+                  ),
+                  TextField(
+                    controller: urlController,
+                    keyboardType: TextInputType.url,
+                    autocorrect: false,
+                    decoration: const InputDecoration(hintText: 'http://100.x.x.x:8787'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: keyController,
+                    autocorrect: false,
+                    decoration: const InputDecoration(hintText: 'Server key'),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+                  onPressed: () => Navigator.pop(dialogContext),
+                ),
+                TextButton(
+                  child: Text('Save', style: TextStyle(color: widget.activeTheme.primaryAccent)),
+                  onPressed: () {
+                    _saveServerSettings(enabled, urlController.text, keyController.text);
+                    Navigator.pop(dialogContext);
+                  },
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 
   Future<void> _setCacheEnabled(bool value) async {
@@ -1359,6 +1470,18 @@ class _MainDashboardState extends State<MainDashboard> {
               padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 4.0),
               child: Column(
                 children: [
+                  ListTile(
+                    leading: Icon(Icons.dns, color: widget.activeTheme.primaryAccent),
+                    title: const Text('Home server'),
+                    subtitle: Text(
+                      _serverEnabled ? 'On' : 'Off',
+                      style: TextStyle(color: widget.activeTheme.textSecondary, fontSize: 12),
+                    ),
+                    onTap: () {
+                      Navigator.pop(context);
+                      _showServerDialog();
+                    },
+                  ),
                   SwitchListTile(
                     contentPadding: const EdgeInsets.symmetric(horizontal: 16),
                     secondary: Icon(Icons.download_for_offline, color: widget.activeTheme.primaryAccent),
